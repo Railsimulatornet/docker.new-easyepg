@@ -15,7 +15,7 @@ curl-cffi==0.17.0
 pytz==2026.6
 
 # Zusätzlich benötigte Pakete (inklusive Build-Toolchain-Restpaket packaging):
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
 jaraco.functools==4.6.0
 more-itertools==11.2.1
 packaging==26.3
