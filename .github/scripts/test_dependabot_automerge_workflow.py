@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from test_dependabot_automerge_codeql import fixture, run_step, GATE, HEAD, MERGED
+from test_dependabot_automerge_codeql import fixture, run_step, GATE, HEAD, MERGED, REPO
 
 
 def pip_fixture(after='demo==1.2.4\n'):
@@ -22,6 +22,39 @@ def pip_fixture(after='demo==1.2.4\n'):
     data['runs']['total_count'] += 1
     data['event']['workflow_run']['actor']['login'] = 'dependabot[bot]'
     return data
+
+
+class CompletedRunClassification(unittest.TestCase):
+    STEP = 'Classify the exact Dependabot commit after a successful check'
+
+    def candidate(self):
+        data = pip_fixture()
+        data['pr']['base']['repo'] = {'full_name': REPO}
+        return data
+
+    def test_exact_patch_gets_label_without_merging(self):
+        result, calls, _ = run_step(self.STEP, self.candidate())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum('--add-label' in call for call in calls), 1)
+        self.assertFalse(any('-X' in call or call[0] == 'workflow' for call in calls))
+
+    def test_minor_group_and_changed_head_remain_unlabelled(self):
+        for problem in ('minor', 'group', 'head', 'different repository'):
+            with self.subTest(problem=problem):
+                data = self.candidate()
+                if problem == 'minor':
+                    data['after'] = 'demo==1.3.0\n'
+                elif problem == 'group':
+                    data['files'][0]['additions'] = 3
+                    data['files'][0]['deletions'] = 3
+                elif problem == 'head':
+                    data['final_pr'] = copy.deepcopy(data['pr'])
+                    data['final_pr']['head']['sha'] = 'e' * 40
+                else:
+                    data['pr']['head']['repo']['full_name'] = 'example/fork'
+                result, calls, _ = run_step(self.STEP, data)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any('--add-label' in call or call[:2] == ['label', 'create'] for call in calls))
 
 
 class ActualMergeStep(unittest.TestCase):

@@ -1,13 +1,12 @@
 name: Dependabot patch auto-merge
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
   workflow_run:
     workflows:
       - Build & Push to Docker Hub (multi-arch)
       - EasyEPG XML and JSON compatibility
       - CodeQL
+      - Öffentliche PR-Beschreibung prüfen
     types: [completed]
   schedule:
     # One daily fallback for a CodeQL check that arrived after the workflow event.
@@ -27,50 +26,65 @@ jobs:
       issues: write
       pull-requests: write
     if: >-
-      github.event_name == 'pull_request_target' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.base.ref == 'master'
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Checkout trusted master for classification
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Mark eligible patch update
+      - name: Classify the exact Dependabot commit after a successful check
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
         run: |
           set -Eeuo pipefail
 
-          eligible=false
-          if [[ "$UPDATE_TYPE" == "version-update:semver-patch" ]]; then
-            case "$ECOSYSTEM" in
-              pip)
-                eligible=true
-                ;;
-              github_actions)
-                files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100")"
-                if jq -e 'length == 1 and .[0].filename == ".github/workflows/codeql.yml"
-                  and .[0].status == "modified"' <<<"$files" >/dev/null; then
-                  eligible=true
-                fi
-                ;;
-            esac
+          number="$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")"
+          head="$(jq -r '.workflow_run.head_sha // empty' "$GITHUB_EVENT_PATH")"
+          if [[ ! "$number" =~ ^[1-9][0-9]*$ || ! "$head" =~ ^[a-f0-9]{40}$ ]]; then
+            exit 0
           fi
 
-          if [[ "$eligible" == "true" ]]; then
-            gh label create "automerge:patch"               --repo "$GITHUB_REPOSITORY"               --description "Verified Dependabot patch update eligible for automatic merge"               --color "0E8A16"               --force
-            gh pr edit "$PR_NUMBER"               --repo "$GITHUB_REPOSITORY"               --add-label "automerge:patch"
-          else
-            gh pr edit "$PR_NUMBER"               --repo "$GITHUB_REPOSITORY"               --remove-label "automerge:patch" >/dev/null 2>&1 || true
+          route="repos/$GITHUB_REPOSITORY/pulls/$number"
+          pr="$(gh api "$route")"
+          base="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')"
+          [[ "$base" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          if ! jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$head" --arg base "$base" '
+            .state == "open" and .draft == false and .user.login == "dependabot[bot]"
+            and .base.repo.full_name == $repo and .base.ref == "master" and .base.sha == $base
+            and .head.repo.full_name == $repo and .head.sha == $head
+          ' <<<"$pr" >/dev/null; then
+            exit 0
           fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$head" --jq '.behind_by')" == 0 ]] || exit 0
+
+          files="$(gh api "$route/files?per_page=100")"
+          ref="$(jq -r '.head.ref' <<<"$pr")"
+          if [[ "$ref" == dependabot/pip/* ]] && jq -e '
+            length == 1 and .[0].filename == "requirements.txt" and .[0].status == "modified"
+            and .[0].additions == 1 and .[0].deletions == 1 and (.[0].patch | type == "string")
+          ' <<<"$files" >/dev/null; then
+            python3 .github/scripts/patch_policy.py --repository "$GITHUB_REPOSITORY" --base "$base" --head "$head" || exit 0
+          elif [[ "$ref" == dependabot/github_actions/* ]] && jq -e '
+            length == 1 and .[0].filename == ".github/workflows/codeql.yml" and .[0].status == "modified"
+          ' <<<"$files" >/dev/null; then
+            python3 .github/scripts/verify_codeql_patch.py --repository "$GITHUB_REPOSITORY" --base "$base" --head "$head" --pull-request "$number" || exit 0
+          else
+            exit 0
+          fi
+
+          [[ "$(gh api "$route" --jq '.head.sha')" == "$head" ]] || exit 0
+          gh label create 'automerge:patch' --repo "$GITHUB_REPOSITORY" \
+            --description 'Verified Dependabot patch update eligible for automatic merge' --color 0E8A16 --force
+          gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --add-label 'automerge:patch'
 
   codeql_candidates:
     if: github.event_name == 'schedule'
@@ -118,7 +132,7 @@ jobs:
 
   merge:
     name: merge
-    needs: codeql_candidates
+    needs: [classify, codeql_candidates]
     permissions:
       actions: write
       checks: read
