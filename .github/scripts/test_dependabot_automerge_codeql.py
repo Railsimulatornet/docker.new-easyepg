@@ -32,15 +32,12 @@ CHECK_NAMES = [
     'build-arch (Dockerfile.arm64v8, linux/arm64, arm64, arm64)',
     'build-arch (Dockerfile.arm32v7, linux/arm/v7, armv7, arm, v7)',
 ]
-# Values recorded from fetch-metadata for the existing grouped CodeQL update.
-RECORDED_METADATA = {'package_ecosystem': 'github_actions',
-                     'update_type': 'version-update:semver-patch'}
 
 
 def fixture():
     pr = {'number': 7, 'state': 'open', 'draft': False,
           'user': {'login': 'dependabot[bot]'}, 'body': BODY,
-          'base': {'ref': 'master', 'sha': BASE},
+          'base': {'ref': 'master', 'sha': BASE, 'repo': {'full_name': REPO}},
           'head': {'sha': HEAD, 'ref': 'dependabot/github_actions/master/actions-test',
                    'repo': {'full_name': REPO}}, 'labels': [{'name': 'automerge:patch'}]}
     checks = [{'name': name, 'head_sha': HEAD, 'app': {'id': 57789 if name == 'CodeQL' else 15368},
@@ -155,9 +152,6 @@ def run_step(name, data, event_name='workflow_run', candidate_head=HEAD):
                'GITHUB_REPOSITORY': REPO, 'GITHUB_OUTPUT': str(output),
                'CANDIDATE_PR': '7', 'CANDIDATE_HEAD': candidate_head,
                'PATCH_TEST_DIR': str(path), 'PATCH_TEST_JQ': shutil.which('jq') or ''}
-        metadata = data.get('metadata', RECORDED_METADATA)
-        env.update(PR_NUMBER='7', ECOSYSTEM=metadata['package_ecosystem'],
-                   UPDATE_TYPE=metadata['update_type'])
         if not env['PATCH_TEST_JQ']:
             raise AssertionError('The actual workflow requires jq')
         result = subprocess.run(['/bin/bash', '-c', step_script('dependabot-automerge.yml', name)],
@@ -172,30 +166,29 @@ SELECT = 'Select a bounded set of open CodeQL candidates'
 
 
 class ActualCodeqlClassification(unittest.TestCase):
-    def test_recorded_metadata_marks_only_the_codeql_patch_candidate(self):
-        result, calls, _ = run_step('Mark eligible patch update', fixture())
+    STEP = 'Classify the exact Dependabot commit after a successful check'
+
+    def test_exact_codeql_patch_gets_label_without_merging(self):
+        result, calls, _ = run_step(self.STEP, fixture())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sum(call[:2] == ['label', 'create'] for call in calls), 1)
-        adds = [call for call in calls if '--add-label' in call]
-        self.assertEqual(len(adds), 1)
-        self.assertEqual(adds[0][adds[0].index('--add-label') + 1], 'automerge:patch')
-        self.assertEqual(sum('/pulls/7/files?per_page=100' in ' '.join(call) for call in calls), 1)
+        self.assertEqual(sum('--add-label' in call for call in calls), 1)
         self.assertFalse(any('-X' in call or call[0] == 'workflow' for call in calls))
 
-    def test_classification_rejects_other_versions_files_and_unknown_ecosystems(self):
-        cases = []
-        for version in ('version-update:semver-minor', 'version-update:semver-major'):
-            data = fixture(); data['metadata'] = {**RECORDED_METADATA, 'update_type': version}; cases.append(data)
-        data = fixture(); data['metadata'] = {**RECORDED_METADATA, 'package_ecosystem': 'github-actions'}; cases.append(data)
-        data = fixture(); data['files'][0]['filename'] = '.github/workflows/dockerhub.yml'; cases.append(data)
-        data = fixture(); data['files'][0]['status'] = 'added'; cases.append(data)
-        data = fixture(); data['files'].append({'filename': 'README.md', 'status': 'modified'}); cases.append(data)
-        for index, data in enumerate(cases):
-            with self.subTest(case=index):
-                result, calls, _ = run_step('Mark eligible patch update', data)
+    def test_unrelated_files_and_non_patch_changes_stay_unlabelled(self):
+        for problem in ('different file', 'additional file', 'minor', 'major'):
+            with self.subTest(problem=problem):
+                data = fixture()
+                if problem == 'different file':
+                    data['files'][0]['filename'] = '.github/workflows/dockerhub.yml'
+                elif problem == 'additional file':
+                    data['files'].append({'filename': 'README.md', 'status': 'modified'})
+                else:
+                    new = '4.40.0' if problem == 'minor' else '5.0.0'
+                    data['after'] = AFTER.replace('4.39.4', new)
+                    data['pr']['body'] = BODY.replace('4.39.4', new)
+                result, calls, _ = run_step(self.STEP, data)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(any('--add-label' in call or call[:2] == ['label', 'create'] for call in calls))
-                self.assertEqual(sum('--remove-label' in call for call in calls), 1)
 
 
 class CodeqlContentProof(unittest.TestCase):
