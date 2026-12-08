@@ -8,6 +8,7 @@ on:
       - Build & Push to Docker Hub (multi-arch)
       - EasyEPG XML and JSON compatibility
       - CodeQL
+      - Öffentliche PR-Beschreibung prüfen
     types: [completed]
   schedule:
     # One daily fallback for a CodeQL check that arrived after the workflow event.
