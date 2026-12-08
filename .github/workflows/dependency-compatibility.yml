@@ -53,6 +53,7 @@ jobs:
             cat "parser-results/$label-inputs.json"
             docker build --pull --tag "easyepg-parser-test:$label" \
               --build-arg "PYTHON_IMAGE=$image" "$context"
+            status=0
             docker run --rm --network none --read-only --user 65532:65532 \
               --cap-drop ALL --security-opt no-new-privileges \
               --tmpfs /tmp:rw,nosuid,nodev,size=64m \
@@ -60,9 +61,11 @@ jobs:
               --mount "type=bind,src=$PWD/_compat_source,dst=/source,readonly" \
               --mount "type=bind,src=$PWD/.github/scripts/dependency-compatibility.py,dst=/test.py,readonly" \
               --entrypoint python "easyepg-parser-test:$label" /test.py \
-              2>&1 | tee "parser-results/$label.log"
-            sed -n 's/^SNAPSHOT_JSON=//p' "parser-results/$label.log" > "parser-results/$label.json"
-            test -s "parser-results/$label.json"
+              > "$context/stdout.log" 2> "$context/stderr.log" || status=$?
+            cat "$context/stderr.log" "$context/stdout.log" | tee "parser-results/$label.log"
+            if ((status != 0)); then exit "$status"; fi
+            sed -n 's/^SNAPSHOT_JSON=//p' "$context/stdout.log" > "parser-results/$label.json"
+            jq -se 'length == 1 and (.[0] | type == "object")' "parser-results/$label.json" >/dev/null
           done
           cmp parser-results/baseline.json parser-results/candidate.json
           echo "Candidate $HEAD_SHA matches baseline $BASE_SHA for all XML/JSON fixtures."
