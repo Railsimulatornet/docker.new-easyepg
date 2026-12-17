@@ -106,6 +106,8 @@ elif '/labels' in route:
 elif '/files?' in route:
     number = route.split('/pulls/', 1)[1].split('/', 1)[0]
     value = data.get('files_by_number', {}).get(number, data['files'])
+elif route.endswith('/commits/' + head):
+    value = data['head_commit']
 elif '/check-runs?' in route:
     value = data['checks']
 elif '/actions/runs?' in route:
@@ -364,6 +366,7 @@ class ActualCodeqlGate(unittest.TestCase):
             data = fixture()
             data['files'] = [{'filename': 'requirements.txt', 'status': 'modified',
                               'additions': 1, 'deletions': 1, 'patch': 'offline fixture'}]
+            data['head_commit'] = {'sha': HEAD}
             with self.subTest(event=event):
                 self.assert_blocked(data, event_name=event)
 
