@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from test_dependabot_automerge_codeql import fixture, run_step, GATE, HEAD, MERGED, REPO
+from test_dependabot_automerge_codeql import fixture, run_step, BASE, GATE, HEAD, MERGED, REPO
 
 
 def pip_fixture(after='demo==1.2.4\n'):
@@ -72,6 +72,41 @@ class ActualMergeStep(unittest.TestCase):
         self.assertEqual(len(dispatches), 2)
         self.assertIn('publish=true', dispatches[0])
         self.assertTrue(all('expected_sha=' + MERGED in call for call in dispatches))
+
+    def owner_refresh(self):
+        data = pip_fixture()
+        data['event']['workflow_run']['actor']['login'] = 'Railsimulatornet'
+        data['head_commit'] = {
+            'sha': HEAD, 'author': {'login': 'Railsimulatornet'}, 'committer': {'login': 'web-flow'},
+            'commit': {'verification': {'verified': True, 'reason': 'valid'}},
+            'parents': [{'sha': 'd' * 40}, {'sha': BASE}],
+        }
+        return data
+
+    def test_owner_refresh_reaches_simulated_merge(self):
+        result, calls, _ = run_step(GATE, self.owner_refresh())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum('-X' in call and call[call.index('-X') + 1] == 'PUT' for call in calls), 1)
+        self.assertTrue(any('publish=true' in call for call in calls))
+
+    def test_foreign_or_unverified_refresh_does_not_merge(self):
+        for problem in ('actor', 'fork', 'signature', 'base', 'author', 'committer'):
+            with self.subTest(problem=problem):
+                data = self.owner_refresh()
+                commit = data['head_commit']
+                if problem == 'actor':
+                    data['event']['workflow_run']['actor']['login'] = 'other'
+                elif problem == 'fork':
+                    data['event']['workflow_run']['head_repository']['full_name'] = 'other/fork'
+                elif problem == 'signature':
+                    commit['commit']['verification']['verified'] = False
+                elif problem == 'base':
+                    commit['parents'][1]['sha'] = 'e' * 40
+                elif problem == 'author':
+                    commit['author']['login'] = 'other'
+                elif problem == 'committer':
+                    commit['committer']['login'] = 'other'
+                self.reject(data)
 
     def test_label_or_diff_cannot_override_actual_contents(self):
         for after in ['demo==1.3.0\n', 'demo==2.0.0\n', 'demo==1.2.4rc1\n',
