@@ -235,11 +235,28 @@ jobs:
             and .[0].additions == 1
             and .[0].deletions == 1
             and (.[0].patch | type == "string")' <<<"$FILES_JSON" >/dev/null; then
-            # Preserve the existing event and actor restrictions for pip updates.
-            if [[ "$GITHUB_EVENT_NAME" != workflow_run ]] || ! jq -e \
-                '.workflow_run.actor.login == "dependabot[bot]"' "$GITHUB_EVENT_PATH" >/dev/null; then
-              echo "The pip route requires its original Dependabot workflow event."
+            # A GitHub branch update reruns the PR as the repository owner.
+            if [[ "$GITHUB_EVENT_NAME" != workflow_run ]] || ! jq -e --arg repo "$GITHUB_REPOSITORY" \
+                '.workflow_run.head_repository.full_name == $repo' "$GITHUB_EVENT_PATH" >/dev/null; then
+              echo "The pip route requires a workflow event from this repository."
               exit 0
+            fi
+            ACTOR="$(jq -r '.workflow_run.actor.login' "$GITHUB_EVENT_PATH")"
+            if [[ "$ACTOR" != "dependabot[bot]" ]]; then
+              OWNER="${GITHUB_REPOSITORY%%/*}"
+              if [[ "$ACTOR" != "$OWNER" ]]; then
+                echo "The pip run was started by an unrecognised actor."
+                exit 0
+              fi
+              HEAD_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA")"
+              if ! jq -e --arg head "$HEAD_SHA" --arg owner "$OWNER" --arg base "$MAIN_SHA" '
+                  .sha == $head and .author.login == $owner and .committer.login == "web-flow"
+                  and .commit.verification.verified == true and .commit.verification.reason == "valid"
+                  and (.parents | length == 2) and .parents[1].sha == $base
+                ' <<<"$HEAD_COMMIT" >/dev/null; then
+                echo "The pip head is not a GitHub-signed update from master by the repository owner."
+                exit 0
+              fi
             fi
             # Keep the established pip content proof unchanged.
             if ! python3 .github/scripts/patch_policy.py --repository "$GITHUB_REPOSITORY" \
