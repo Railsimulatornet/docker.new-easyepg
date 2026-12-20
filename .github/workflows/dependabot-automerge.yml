@@ -9,8 +9,8 @@ on:
       - Öffentliche PR-Beschreibung prüfen
     types: [completed]
   schedule:
-    # One daily fallback for a CodeQL check that arrived after the workflow event.
-    - cron: '17 9 * * *'
+    # One weekly fallback for a CodeQL check that arrived after the workflow event.
+    - cron: '17 9 * * 6'
 
 permissions:
   contents: read
